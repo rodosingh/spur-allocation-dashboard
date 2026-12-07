@@ -141,6 +141,38 @@ def _active_managed_names(jobs: list[dict[str, Any]]) -> list[str]:
     return sorted(managed)
 
 
+def _on_disk_managed_names() -> set[str]:
+    """Chain names with a saved profile or race membership on disk.
+
+    Mirrors the ``profile`` and ``race`` arms of node_holder.sh's
+    ``chain_exists``: a chain is still real -- and therefore releasable or
+    otherwise cleanable -- while it has a ``<name>.conf`` profile or appears in
+    any ``*.race`` file, even when its queue is empty because every job ended.
+    """
+    names: set[str] = set()
+    try:
+        profiles = list(STATE_DIR.glob("*.conf"))
+    except OSError:
+        profiles = []
+    for profile in profiles:
+        if CHAIN_NAME_RE.fullmatch(profile.stem):
+            names.add(profile.stem)
+    try:
+        race_files = list(STATE_DIR.glob("*.race"))
+    except OSError:
+        race_files = []
+    for race in race_files:
+        try:
+            lines = race.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            name = line.split("|", 1)[0]
+            if CHAIN_NAME_RE.fullmatch(name):
+                names.add(name)
+    return names
+
+
 def get_status(jobs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Return every active maintained chain, regardless of its original prefix."""
     current_jobs = jobs if jobs is not None else scheduler.get_queue("mine")
@@ -437,7 +469,13 @@ def run_chain_action(name: str, action: str, value: object = None) -> dict[str, 
         raise ValueError("Unsupported chain action")
     if not CHAIN_NAME_RE.fullmatch(name):
         raise ValueError("Invalid chain name")
-    if name not in chain_names(get_status()):
+    # Mirror node_holder.sh's chain_exists(): a chain is real if it has active
+    # jobs, a saved profile, or race membership. get_status() only surfaces
+    # chains with *active* queue jobs, so a chain whose jobs have ended -- the
+    # exact case release/cleanup is for -- was wrongly refused here. Widen the
+    # releasable set to on-disk managed chains so the dashboard agrees with the
+    # shell it drives (node_holder itself still guards each action).
+    if name not in (chain_names(get_status()) | _on_disk_managed_names()):
         raise ValueError(f"'{name}' is not an active maintained chain")
 
     # Treat the full scheduler name as node_holder's default chain. This avoids

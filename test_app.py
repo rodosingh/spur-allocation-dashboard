@@ -171,9 +171,39 @@ class BridgeValidationTests(unittest.TestCase):
     @patch.object(holder, "get_status", return_value={"chains": []})
     @patch.object(holder.scheduler, "run_command", return_value="done")
     def test_chain_action_refuses_unknown_or_inactive_names(self, run, _status):
-        with self.assertRaisesRegex(ValueError, "not an active maintained chain"):
-            holder.run_chain_action("hold-demo", "release")
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            holder, "STATE_DIR", Path(directory)
+        ):
+            with self.assertRaisesRegex(ValueError, "not an active maintained chain"):
+                holder.run_chain_action("hold-demo", "release")
         run.assert_not_called()
+
+    @patch.object(holder, "get_status", return_value={"chains": []})
+    @patch.object(holder.scheduler, "run_command", return_value="released")
+    def test_chain_action_releases_dormant_on_disk_chain(self, run, _status):
+        """A chain whose jobs have ended but whose profile or race membership
+        still exists on disk must stay releasable, mirroring node_holder.sh's
+        chain_exists(); this is exactly what cleanup/release is for."""
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            holder, "STATE_DIR", Path(directory)
+        ):
+            Path(directory, "hold-eff.conf").touch()
+            Path(directory, "team-x.race").write_text(
+                "team-x|456|node\n", encoding="utf-8"
+            )
+            # Profile-only chain (empty queue) is releasable and drives node_holder.
+            result = holder.run_chain_action("hold-eff", "release")
+            self.assertEqual(result["action"], "release")
+            self.assertEqual(run.call_args.args[0][-1], "release")
+            self.assertEqual(
+                run.call_args.kwargs["env"]["NODEHOLD_CHAIN_FULL_NAME"], "hold-eff"
+            )
+            # Race-membership-only chain is releasable too.
+            holder.run_chain_action("team-x", "release")
+            self.assertEqual(run.call_args.kwargs["env"]["NODEHOLD_NAME"], "team-x")
+            # A name with no jobs, no profile, and no race membership stays refused.
+            with self.assertRaisesRegex(ValueError, "not an active maintained chain"):
+                holder.run_chain_action("hold-ghost", "release")
 
     @patch.object(holder, "_run_json")
     @patch.object(holder.scheduler, "get_queue")
